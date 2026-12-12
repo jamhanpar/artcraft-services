@@ -53,12 +53,14 @@ import { useCreateVideoStore } from "./create-video-store";
 import {
   enqueueVideoGeneration,
   startVideoPolling,
+  type GenerateVideoParams,
 } from "./generate-video-api";
 import {
   AspectRatioIcon,
   AutoIcon,
 } from "../create-image/components/AspectRatioIcon";
 import { GenerationCountPicker } from "../create-image/components/GenerationCountPicker";
+import { SeedanceDraftFinishActions } from "./SeedanceDraftFinishActions";
 import { useVideoCostEstimate } from "../../lib/cost-estimate-api";
 import {
   mergeRefImages,
@@ -315,6 +317,10 @@ export default function CreateVideo() {
     return model;
   }, [apiModels, ui.selectedModelId]);
 
+  const [draftPreviewSelected, setDraftPreviewSelected] = useState(false);
+  const seedanceDraft = selectedModel?.seedance_draft_supported === true && draftPreviewSelected;
+  const canFinishSeedanceDraft = loggedIn && apiModels.some((model) => model.seedance_draft_supported);
+
   const requiresImageInput = selectedModel?.text_to_video_supported === false;
 
   // Soft prompt limit from the API; undefined = unlimited. Seedance waives
@@ -336,12 +342,6 @@ export default function CreateVideo() {
   // chosen value untouched; we resolve an *effective* value against the current
   // model here (keep when supported, else fall back to the model default for
   // display + generation). See lib/resolve-model-setting.
-  const selectedSize =
-    resolveModelOption(
-      ui.selectedSize,
-      selectedModel?.aspect_ratio_options,
-      selectedModel?.aspect_ratio_default,
-    ) ?? ui.selectedSize;
   const setSelectedSize = useCallback(
     (v: string) => setUi({ selectedSize: v }),
     [setUi],
@@ -351,12 +351,12 @@ export default function CreateVideo() {
     (v: number | null) => setUi({ duration: v }),
     [setUi],
   );
-  const resolution =
+  const resolution = seedanceDraft ? "four_eighty_p" : (
     resolveModelOption(
       ui.resolution ?? undefined,
       selectedModel?.resolution_options,
       selectedModel?.resolution_default,
-    ) ?? null;
+    ) ?? null);
   const setResolution = useCallback(
     (v: string | null) => setUi({ resolution: v }),
     [setUi],
@@ -377,7 +377,7 @@ export default function CreateVideo() {
     selectedModel?.output_format_default,
   );
   const generateWithSound = ui.generateWithSound;
-  const numVideos = resolveModelCount(
+  const numVideos = seedanceDraft ? 1 : resolveModelCount(
     ui.numVideos,
     selectedModel?.batch_size_options,
     selectedModel?.batch_size_max,
@@ -495,7 +495,6 @@ export default function CreateVideo() {
   const pollingCleanupsRef = useRef<Map<string, () => void>>(new Map());
 
   // Derived model capabilities
-  const hasSizeOptions = (selectedModel?.aspect_ratio_options?.length ?? 0) > 0;
   const hasResolutionOptions =
     (selectedModel?.resolution_options?.length ?? 0) > 0;
   const hasBitrateOptions = (selectedModel?.bitrate_options?.length ?? 0) > 0;
@@ -520,6 +519,22 @@ export default function CreateVideo() {
   const hasEndFrame = !!(
     selectedModel?.ending_keyframe_supported && !isReferenceMode
   );
+  const magi2Keyframes =
+    selectedModel?.model === "magi_2" && !isReferenceMode && referenceImages.length > 0;
+  const aspectRatioOptions = useMemo(() => {
+    const options = selectedModel?.aspect_ratio_options ?? [];
+    return magi2Keyframes && endFrameImage
+      ? options.filter((ratio) => ratio !== "wide_twenty_one_by_nine")
+      : options;
+  }, [selectedModel?.aspect_ratio_options, magi2Keyframes, endFrameImage]);
+  const selectedSize =
+    resolveModelOption(
+      ui.selectedSize,
+      aspectRatioOptions,
+      selectedModel?.aspect_ratio_default,
+    ) ?? ui.selectedSize;
+  const hasSizeOptions =
+    aspectRatioOptions.length > 0 && (!magi2Keyframes || !!endFrameImage);
   const needsImage =
     !!selectedModel?.starting_keyframe_required && referenceImages.length === 0;
 
@@ -593,6 +608,7 @@ export default function CreateVideo() {
     bitrate,
     duration: effectiveDuration,
     numVideos,
+    seedanceDraft,
     hasStartFrame: !isReferenceMode && referenceImages.length > 0,
     hasEndFrame: !isReferenceMode && hasEndFrame && !!endFrameImage,
     isReferenceMode,
@@ -691,11 +707,8 @@ export default function CreateVideo() {
   );
   const sizeItems = useMemo(
     () =>
-      buildSizePopoverItems(
-        selectedModel?.aspect_ratio_options ?? [],
-        selectedSize,
-      ),
-    [selectedModel?.aspect_ratio_options, selectedSize],
+      buildSizePopoverItems(aspectRatioOptions, selectedSize),
+    [aspectRatioOptions, selectedSize],
   );
   const durationRange = useMemo((): { min: number; max: number } | null => {
     if (!selectedModel) return null;
@@ -742,12 +755,17 @@ export default function CreateVideo() {
   const resolutionItems = useMemo(
     (): PopoverItem[] | null =>
       selectedModel?.resolution_options
-        ? selectedModel.resolution_options.map((r) => ({
-            label: RES_LABELS[r] ?? r,
-            selected: r === (resolution ?? selectedModel.resolution_default),
-          }))
+        ? [
+            ...selectedModel.resolution_options.map((r) => ({
+              label: RES_LABELS[r] ?? r,
+              selected: !seedanceDraft && r === resolution,
+            })),
+            ...(selectedModel.seedance_draft_supported
+              ? [{ label: "480p Draft", action: "seedance-draft", selected: seedanceDraft }]
+              : []),
+          ]
         : null,
-    [selectedModel, resolution],
+    [selectedModel, resolution, seedanceDraft],
   );
   const bitrateItems = useMemo(
     (): PopoverItem[] | null =>
@@ -775,7 +793,7 @@ export default function CreateVideo() {
       supportsRefMode
         ? [
             {
-              label: "Keyframe",
+              label: selectedModel?.model === "magi_2" ? "Start/End" : "Keyframe",
               description: "First/Last frame",
               selected: inputMode === "keyframe",
             },
@@ -786,7 +804,7 @@ export default function CreateVideo() {
             },
           ]
         : null,
-    [supportsRefMode, inputMode],
+    [supportsRefMode, inputMode, selectedModel?.model],
   );
 
   const hasContent =
@@ -1014,8 +1032,11 @@ export default function CreateVideo() {
   );
 
   const handleResolutionChange = useCallback(
-    (item: PopoverItem) =>
-      setResolution(LABEL_TO_RES[item.label] ?? item.label),
+    (item: PopoverItem) => {
+      const draft = item.action === "seedance-draft";
+      setDraftPreviewSelected(draft);
+      if (!draft) setResolution(LABEL_TO_RES[item.label] ?? item.label);
+    },
     [setResolution],
   );
 
@@ -1247,6 +1268,79 @@ export default function CreateVideo() {
     [referenceAudios],
   );
 
+  const submitVideo = useCallback(
+    async (baseParams: GenerateVideoParams, modelLabel: string, promptLabel: string) => {
+      const batchId = startBatch(
+        promptLabel,
+        modelLabel,
+        (baseParams.numVideos ?? 1) > 1 ? baseParams.numVideos : undefined,
+      );
+
+      let queued = false;
+      try {
+        console.log("[generate-video] enqueueing job...");
+        const result = await enqueueVideoGeneration(baseParams);
+        console.log("[generate-video] enqueue result", result);
+
+        if (!result.success || !result.jobToken) {
+          console.warn("[generate-video] enqueue failed", result.error);
+          // 402 Payment Required: the user is out of credits. Drop the pending
+          // card and surface the upgrade modal instead of a failed-card error.
+          if (result.errorCode === 402) {
+            dismissBatch(batchId);
+            openInsufficientCredits();
+          } else {
+            // Always toast: batches that fail at enqueue never got a job token,
+            // so the gallery's failed-card rendering never shows them, and a
+            // silent failBatch here looks like the button did nothing.
+            if (result.errorCode != null && result.errorCode >= 500) {
+              toast.error(OMNI_GENERATE_OUTAGE_MESSAGE);
+            } else {
+              toast.error(result.error ?? "Failed to start generation");
+            }
+            failBatch(batchId, result.error ?? "Failed to start generation");
+          }
+        } else {
+          queued = true;
+          setBatchJobToken(batchId, result.jobToken);
+          console.log("[generate-video] polling started", {
+            jobToken: result.jobToken,
+          });
+
+          const stopPolling = startVideoPolling(
+            result.jobToken,
+            (video) => {
+              console.log("[generate-video] complete", {
+                batchId,
+                media_token: video.media_token,
+              });
+              completeBatch(batchId, video);
+              pollingCleanupsRef.current.delete(batchId);
+              window.dispatchEvent(new Event("task-queue-update"));
+            },
+            (reason) => {
+              console.warn("[generate-video] poll failed", { batchId, reason });
+              failBatch(batchId, reason);
+              pollingCleanupsRef.current.delete(batchId);
+              window.dispatchEvent(new Event("task-queue-update"));
+            },
+          );
+          pollingCleanupsRef.current.set(batchId, stopPolling);
+        }
+      } catch (err) {
+        console.error("[generate-video] unexpected error", err);
+        toast.error("Network error - please try again");
+        failBatch(batchId, "Network error - please try again");
+      }
+
+      window.dispatchEvent(new Event("credits-change"));
+      window.dispatchEvent(new Event("task-queue-update"));
+      console.log("[generate-video] done enqueuing");
+      return queued;
+    },
+    [startBatch, setBatchJobToken, completeBatch, failBatch, dismissBatch, openInsufficientCredits],
+  );
+
   const handleGenerate = useCallback(async () => {
     if (!loggedIn) {
       openSignupCta();
@@ -1277,6 +1371,16 @@ export default function CreateVideo() {
       referenceVideos.some((video) => video.duration > 0 && video.duration < 3)
     ) {
       toast.error("Kling 4.0 reference videos must be at least 3 seconds each.");
+      return;
+    }
+    if (
+      selectedModel.model === "magi_2" &&
+      isReferenceMode &&
+      [...referenceVideos, ...referenceAudios].some(
+        (clip) => clip.duration > 0 && clip.duration < 2,
+      )
+    ) {
+      toast.error("MAGI-2 reference video and audio clips must be at least 2 seconds each.");
       return;
     }
     if (maxPromptLength !== undefined && prompt.length > maxPromptLength) {
@@ -1351,7 +1455,8 @@ export default function CreateVideo() {
     const referenceCharacterTokens =
       mentionedTokens.length > 0 ? mentionedTokens : undefined;
 
-    const baseParams = {
+    const baseParams: GenerateVideoParams = {
+      seedanceDraft: seedanceDraft ? { operation: "preview" } : undefined,
       prompt: prompt.trim(),
       model: selectedModel.model,
       numVideos,
@@ -1384,77 +1489,12 @@ export default function CreateVideo() {
     };
     console.log("[generate-video] params", baseParams);
 
-    const modelLabel = selectedModel.full_name ?? selectedModel.model;
-    const batchId = startBatch(
-      prompt,
-      modelLabel,
-      numVideos > 1 ? numVideos : undefined,
-    );
-
-    try {
-      console.log("[generate-video] enqueueing job...");
-      const result = await enqueueVideoGeneration(baseParams);
-      console.log("[generate-video] enqueue result", result);
-
-      if (!result.success || !result.jobToken) {
-        console.warn("[generate-video] enqueue failed", result.error);
-        // 402 Payment Required: the user is out of credits. Drop the pending
-        // card and surface the upgrade modal instead of a failed-card error.
-        if (result.errorCode === 402) {
-          dismissBatch(batchId);
-          openInsufficientCredits();
-        } else {
-          // Always toast: batches that fail at enqueue never got a job token,
-          // so the gallery's failed-card rendering never shows them, and a
-          // silent failBatch here looks like the button did nothing.
-          if (result.errorCode != null && result.errorCode >= 500) {
-            toast.error(OMNI_GENERATE_OUTAGE_MESSAGE);
-          } else {
-            toast.error(result.error ?? "Failed to start generation");
-          }
-          failBatch(batchId, result.error ?? "Failed to start generation");
-        }
-      } else {
-        setBatchJobToken(batchId, result.jobToken);
-        console.log("[generate-video] polling started", {
-          jobToken: result.jobToken,
-        });
-
-        const stopPolling = startVideoPolling(
-          result.jobToken,
-          (video) => {
-            console.log("[generate-video] complete", {
-              batchId,
-              media_token: video.media_token,
-            });
-            completeBatch(batchId, video);
-            pollingCleanupsRef.current.delete(batchId);
-            window.dispatchEvent(new Event("task-queue-update"));
-          },
-          (reason) => {
-            console.warn("[generate-video] poll failed", { batchId, reason });
-            failBatch(batchId, reason);
-            pollingCleanupsRef.current.delete(batchId);
-            window.dispatchEvent(new Event("task-queue-update"));
-          },
-        );
-        pollingCleanupsRef.current.set(batchId, stopPolling);
-      }
-    } catch (err) {
-      console.error("[generate-video] unexpected error", err);
-      toast.error("Network error - please try again");
-      failBatch(batchId, "Network error - please try again");
-    }
-
-    window.dispatchEvent(new Event("credits-change"));
-    window.dispatchEvent(new Event("task-queue-update"));
-    console.log("[generate-video] done enqueuing");
+    await submitVideo(baseParams, selectedModel.full_name ?? selectedModel.model, prompt);
     setIsGenerating(false);
     isGeneratingRef.current = false;
   }, [
     loggedIn,
     openSignupCta,
-    openInsufficientCredits,
     prompt,
     needsImage,
     isReferenceMode,
@@ -1463,6 +1503,7 @@ export default function CreateVideo() {
     selectedSize,
     numVideos,
     effectiveDuration,
+    seedanceDraft,
     resolution,
     bitrate,
     generateWithSound,
@@ -1478,11 +1519,7 @@ export default function CreateVideo() {
     referenceVideos,
     referenceAudios,
     activeCharacters,
-    startBatch,
-    setBatchJobToken,
-    completeBatch,
-    failBatch,
-    dismissBatch,
+    submitVideo,
   ]);
 
   // Video/audio reference row, shared by the mobile and desktop forms.
@@ -1694,14 +1731,14 @@ export default function CreateVideo() {
           )}
         </>
       }
-      countField={
+      countField={!seedanceDraft && (
         <MobileCountStepper
           value={numVideos}
           onChange={setNumVideos}
           max={selectedModel?.batch_size_max ?? 4}
           options={selectedModel?.batch_size_options}
         />
-      }
+      )}
       extraActions={
         supportsCharacters ? (
           <button
@@ -1875,7 +1912,7 @@ export default function CreateVideo() {
                 ? () => setIsAudioRefPickerOpen(true)
                 : undefined
             }
-            rightToolbar={
+            rightToolbar={!seedanceDraft && (
               <GenerationCountPicker
                 batchSizeMax={selectedModel?.batch_size_max ?? 4}
                 batchSizeOptions={selectedModel?.batch_size_options}
@@ -1883,7 +1920,7 @@ export default function CreateVideo() {
                 handleCountChange={setNumVideos}
                 panelTitle="No. of videos"
               />
-            }
+            )}
             leftToolbar={
               <>
                 {hasSizeOptions && (
@@ -2114,6 +2151,27 @@ export default function CreateVideo() {
             onNavigatePrev={lightbox.navigatePrev}
             onNavigateNext={lightbox.navigateNext}
             onDeleted={gallery.removeItem}
+            renderVideoActions={
+              canFinishSeedanceDraft
+                ? (mediaToken, model) => model === DEFAULT_MODEL_ID && (
+                    <SeedanceDraftFinishActions
+                      key={mediaToken}
+                      mediaToken={mediaToken}
+                      onFinish={async (resolution) => {
+                        const success = await submitVideo(
+                          { model: DEFAULT_MODEL_ID, resolution, seedanceDraft: { operation: "finish", media_token: mediaToken } },
+                          "Seedance 2.5",
+                          "Continue Seedance draft",
+                        );
+                        if (success) {
+                          lightbox.closeLightbox();
+                          toast.success("Seedance draft render queued");
+                        }
+                      }}
+                    />
+                  )
+                : undefined
+            }
           />
         </>
       }
