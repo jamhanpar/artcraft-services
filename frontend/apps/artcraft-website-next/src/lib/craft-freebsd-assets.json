@@ -29,9 +29,11 @@
     "effectcraft-0.26.0-freebsd-aarch64.tar.gz",
     "effectcraft-0.26.0-freebsd-x86_64.tar.gz"
   ],
-  "figcraft@v0.20.0": [
-    "figcraft-0.20.0-freebsd-aarch64.tar.gz",
-    "figcraft-0.20.0-freebsd-x86_64.tar.gz"
+  "figcraft@v0.21.0": [
+    "figcraft-0.21.0-freebsd-aarch64.pkg",
+    "figcraft-0.21.0-freebsd-aarch64.tar.gz",
+    "figcraft-0.21.0-freebsd-x86_64.pkg",
+    "figcraft-0.21.0-freebsd-x86_64.tar.gz"
   ],
   "filmcraft@v0.21.1": [
     "filmcraft-0.21.1-freebsd-aarch64.tar.gz",
@@ -71,9 +73,11 @@
     "texturecraft-0.7.3-freebsd-x86_64.pkg",
     "texturecraft-0.7.3-freebsd-x86_64.tar.gz"
   ],
-  "vectorcraft@v0.25.3": [
-    "vectorcraft-0.25.3-freebsd-aarch64.tar.gz",
-    "vectorcraft-0.25.3-freebsd-x86_64.tar.gz"
+  "vectorcraft@v0.26.0": [
+    "vectorcraft-0.26.0-freebsd-aarch64.pkg",
+    "vectorcraft-0.26.0-freebsd-aarch64.tar.gz",
+    "vectorcraft-0.26.0-freebsd-x86_64.pkg",
+    "vectorcraft-0.26.0-freebsd-x86_64.tar.gz"
   ],
   "wordcraft@v0.21.0": [
     "wordcraft-0.21.0-freebsd-aarch64.pkg",
