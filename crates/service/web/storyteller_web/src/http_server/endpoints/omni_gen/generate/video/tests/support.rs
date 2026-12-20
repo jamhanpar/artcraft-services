@@ -483,8 +483,10 @@ fn spawn_stub_server() -> String {
               Some(id) => ("200 OK", "application/json", serde_json::to_vec(&serde_json::json!({"request_id": id})).unwrap()),
               None => fixture_rejection(),
             }
-          } else if request_line.starts_with("POST /google/nano-banana-")
+          } else if request_line.starts_with("POST /meta/muse-image-2")
+            || request_line.starts_with("POST /google/nano-banana-")
             || request_line.starts_with("POST /meta/muse-video-2/text-to-video")
+            || request_line.starts_with("POST /meta/muse-video-2/image-to-video")
           {
             let payload: Value = serde_json::from_slice(request_body).expect("fal request JSON");
             match provider_job_id(&payload["prompt"]) {
@@ -755,6 +757,7 @@ pub(crate) fn build_test_server_state(pool: MySqlPool, media_cdn_override_url: S
     seedance_video_bucket: None,
     inference_providers: InferenceProviders {
       happy_wan_enabled: false,
+      seedance_2p6_flash_enabled: false,
       fal: FalData {
         api_key: fal_client::creds::fal_api_key::FalApiKey::new("test".to_string()),
         webhook_url: "http://localhost/webhook".to_string(),
